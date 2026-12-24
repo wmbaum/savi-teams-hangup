@@ -1,26 +1,23 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Windows.Forms;
 
 public static class SaviTeamsHangup {
+    const string AppName = "Savi Teams Hang-up";
+    const int WmInput = 0x00FF;
+    const uint InputSink = 0x00000100;
+
     [StructLayout(LayoutKind.Sequential)]
     struct Registration { public ushort Page, Usage; public uint Flags; public IntPtr Window; }
-    [StructLayout(LayoutKind.Sequential)]
-    struct Message { public IntPtr Window; public uint Id; public UIntPtr WParam; public IntPtr LParam; public uint Time; public int X, Y; public uint Reserved; }
 
-    [DllImport("user32", CharSet=CharSet.Unicode, SetLastError=true)]
-    static extern IntPtr CreateWindowEx(uint style, string className, string title, uint windowStyle,
-        int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
-    [DllImport("user32")]
-    static extern bool DestroyWindow(IntPtr window);
     [DllImport("user32", SetLastError=true)]
     static extern bool RegisterRawInputDevices(Registration[] devices, uint count, uint entrySize);
-    [DllImport("user32", CharSet=CharSet.Unicode)]
-    static extern bool PeekMessage(out Message message, IntPtr window, uint minimum, uint maximum, uint filter);
-    [DllImport("user32", CharSet=CharSet.Unicode)]
-    static extern IntPtr DispatchMessage(ref Message message);
     [DllImport("user32", SetLastError=true)]
     static extern uint GetRawInputData(IntPtr input, uint command, IntPtr buffer, ref uint size, uint headerSize);
     [DllImport("user32", CharSet=CharSet.Unicode)]
@@ -82,55 +79,87 @@ public static class SaviTeamsHangup {
     [DllImport("user32", SetLastError=true)]
     static extern uint SendInput(uint count, Input[] inputs, int size);
 
+    [STAThread]
     public static int Main(string[] args) {
         int seconds = 0;
         if (args.Length > 1 || (args.Length == 1 && (!int.TryParse(args[0], out seconds) || seconds <= 0))) {
-            Console.Error.WriteLine("Usage: SaviTeamsHangup [seconds]");
+            MessageBox.Show("Usage: SaviTeamsHangup [seconds]", AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 2;
         }
 
         bool firstInstance;
         using (var instance = new Mutex(true, @"Local\SaviTeamsHangup", out firstInstance)) {
-            if (!firstInstance) {
-                Console.Error.WriteLine("Savi Teams Hang-up is already running.");
+            if (!firstInstance) return 1;
+            try {
+                Application.EnableVisualStyles();
+                Run(seconds);
+                return 0;
+            } catch (Win32Exception error) {
+                MessageBox.Show(error.Message, AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return 1;
+            } finally {
+                instance.ReleaseMutex();
             }
-            return Run(seconds);
         }
     }
 
-    static int Run(int seconds) {
-        IntPtr window = CreateWindowEx(0, "STATIC", "Savi call button check", 0, 0, 0, 0, 0,
-            IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
-        if (window == IntPtr.Zero) {
-            Console.WriteLine("Could not create Windows input listener ({0}).", Marshal.GetLastWin32Error());
-            return 1;
+    static void Run(int seconds) {
+        using (var context = new ApplicationContext())
+        using (var menu = new ContextMenuStrip())
+        using (var icon = new NotifyIcon())
+        using (var timer = new System.Windows.Forms.Timer()) {
+            var status = new ToolStripMenuItem("Ready for the headset Call button") { Enabled = false };
+            menu.Items.Add(status);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("Exit", null, delegate { context.ExitThread(); });
+
+            using (var input = new InputWindow(message => status.Text = message)) {
+                icon.Text = AppName;
+                icon.Icon = SystemIcons.Application;
+                icon.ContextMenuStrip = menu;
+                icon.Visible = true;
+
+                if (seconds > 0) {
+                    var elapsed = Stopwatch.StartNew();
+                    timer.Interval = 1000;
+                    timer.Tick += delegate {
+                        if (elapsed.Elapsed.TotalSeconds >= seconds) context.ExitThread();
+                    };
+                    timer.Start();
+                }
+
+                Application.Run(context);
+            }
         }
-        try {
+    }
+
+    sealed class InputWindow : NativeWindow, IDisposable {
+        readonly Action<string> reportStatus;
+
+        public InputWindow(Action<string> reportStatus) {
+            this.reportStatus = reportStatus;
+            CreateHandle(new CreateParams { Caption = AppName + " input listener" });
             var registrations = new[] {
-                new Registration { Page = 0xFFA0, Usage = 0x0001, Flags = 0x100, Window = window }
+                new Registration { Page = 0xFFA0, Usage = 0x0001, Flags = InputSink, Window = Handle }
             };
             if (!RegisterRawInputDevices(registrations, (uint)registrations.Length, (uint)Marshal.SizeOf(typeof(Registration)))) {
-                Console.WriteLine("Could not register Windows input listener ({0}).", Marshal.GetLastWin32Error());
-                return 1;
+                int error = Marshal.GetLastWin32Error();
+                DestroyHandle();
+                throw new Win32Exception(error, "Could not register the headset input listener (Windows error " + error + ").");
             }
-            Console.WriteLine("Savi Teams Hang-up is running. Press Ctrl+C here to stop it.");
-            var elapsed = System.Diagnostics.Stopwatch.StartNew();
-            while (seconds == 0 || elapsed.Elapsed.TotalSeconds < seconds) {
-                Message message;
-                while (PeekMessage(out message, window, 0, 0, 1)) {
-                    if (message.Id == 0x00FF) Read(message.LParam);
-                    DispatchMessage(ref message);
-                }
-                Thread.Sleep(20);
-            }
-        } finally {
-            DestroyWindow(window);
         }
-        return 0;
+
+        protected override void WndProc(ref Message message) {
+            if (message.Msg == WmInput) Read(message.LParam, reportStatus);
+            base.WndProc(ref message);
+        }
+
+        public void Dispose() {
+            DestroyHandle();
+        }
     }
 
-    static void Read(IntPtr input) {
+    static void Read(IntPtr input, Action<string> reportStatus) {
         const uint dataCommand = 0x10000003;
         const uint nameCommand = 0x20000007;
         uint header = (uint)(8 + 2 * IntPtr.Size);
@@ -161,7 +190,7 @@ public static class SaviTeamsHangup {
                 // alongside bits for the currently selected audio line.
                 if (Marshal.ReadByte(buffer, start) == 0x04 &&
                     (Marshal.ReadByte(buffer, start + 1) & 0x10) != 0) {
-                    LeaveTeamsMeeting();
+                    LeaveTeamsMeeting(reportStatus);
                 }
             }
         } finally {
@@ -169,19 +198,19 @@ public static class SaviTeamsHangup {
         }
     }
 
-    static void LeaveTeamsMeeting() {
-        long now = System.Diagnostics.Stopwatch.GetTimestamp();
-        if (lastPress != 0 && now - lastPress < System.Diagnostics.Stopwatch.Frequency) return;
+    static void LeaveTeamsMeeting(Action<string> reportStatus) {
+        long now = Stopwatch.GetTimestamp();
+        if (lastPress != 0 && now - lastPress < Stopwatch.Frequency) return;
         lastPress = now;
 
         IntPtr meeting = FindTeamsMeeting();
         if (meeting == IntPtr.Zero) {
-            Console.WriteLine("Call button received. No single Teams meeting window was available.");
+            reportStatus("Call received. No single Teams meeting window found.");
             return;
         }
 
         if (!ActivateMeeting(meeting)) {
-            Console.WriteLine("Call button received. Windows kept the Teams meeting in the background.");
+            reportStatus("Call received. Windows kept Teams in the background.");
             return;
         }
 
@@ -190,7 +219,7 @@ public static class SaviTeamsHangup {
             MakeKey(H, KeyUp), MakeKey(Shift, KeyUp), MakeKey(Control, KeyUp)
         };
         uint sent = SendInput((uint)shortcut.Length, shortcut, Marshal.SizeOf(typeof(Input)));
-        Console.WriteLine(sent == shortcut.Length
+        reportStatus(sent == shortcut.Length
             ? "Sent Leave to the Teams meeting."
             : "Windows did not accept the Teams shortcut.");
     }
