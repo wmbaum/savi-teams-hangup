@@ -21,7 +21,7 @@ if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) {
 }
 
 New-Item -ItemType Directory -Path .\build -Force | Out-Null
-& $compiler /nologo /target:winexe /optimize+ /r:System.Windows.Forms.dll /r:System.Drawing.dll /out:build\SaviTeamsHangup.exe SaviTeamsHangup.cs
+& $compiler /nologo /target:winexe /optimize+ /r:System.Windows.Forms.dll /r:System.Drawing.dll /win32icon:SaviTeamsHangup.ico /resource:SaviTeamsHangup.ico /out:build\SaviTeamsHangup.exe SaviTeamsHangup.cs
 if ($LASTEXITCODE -ne 0) {
     throw "The build failed with exit code $LASTEXITCODE."
 }
@@ -31,7 +31,7 @@ The build produces `build\SaviTeamsHangup.exe`. Exit any running copy of that ex
 
 ## Run and test
 
-1. Start the helper with `.\build\SaviTeamsHangup.exe`. Look for **Savi Teams Hang-up** in the system tray near the clock or in the hidden icons menu. To run it for two minutes, use `.\build\SaviTeamsHangup.exe 120`.
+1. Start the helper with `.\build\SaviTeamsHangup.exe`. Look for the headset with a red × badge in the system tray near the clock or in the hidden icons menu. To run it for two minutes, use `.\build\SaviTeamsHangup.exe 120`.
 2. In the Teams desktop app, start a solo meeting from **Calendar → Meet now** and select the Savi as your microphone and speaker.
 3. Switch to another window and briefly press **Call** on the headset. Verify that Teams leaves the meeting. [Start an instant Teams meeting](https://support.microsoft.com/en-us/teams/meetings/start-an-instant-meeting-in-microsoft-teams)
 

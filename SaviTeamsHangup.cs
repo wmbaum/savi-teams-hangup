@@ -106,6 +106,8 @@ public static class SaviTeamsHangup {
     static void Run(int seconds) {
         using (var context = new ApplicationContext())
         using (var menu = new ContextMenuStrip())
+        using (var iconStream = typeof(SaviTeamsHangup).Assembly.GetManifestResourceStream("SaviTeamsHangup.ico"))
+        using (var trayImage = new Icon(iconStream, SystemInformation.SmallIconSize))
         using (var icon = new NotifyIcon())
         using (var timer = new System.Windows.Forms.Timer()) {
             var status = new ToolStripMenuItem("Ready for the headset Call button") { Enabled = false };
@@ -115,7 +117,7 @@ public static class SaviTeamsHangup {
 
             using (var input = new InputWindow(message => status.Text = message)) {
                 icon.Text = AppName;
-                icon.Icon = SystemIcons.Application;
+                icon.Icon = trayImage;
                 icon.ContextMenuStrip = menu;
                 icon.Visible = true;
 
